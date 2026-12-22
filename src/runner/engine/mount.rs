@@ -14,6 +14,7 @@ use super::super::module_loader::{ModuleStore, RuntimeModuleGraph};
 use super::super::quota::{Owner, Quota};
 use super::super::retained::Retained;
 use super::context::new_context;
+use super::faults::finish_promise;
 use super::hot_reload::hot_hook_error;
 use super::{
     Disposed, Engine, EngineScript, HotSeed, Prelude, ScriptGroup, ScriptHooks, ScriptOrigin,
@@ -263,7 +264,7 @@ fn import_exports(
 ) -> Result<Retained, EngineError> {
     let exports = module_store
         .host_import(entry_module_id, || Module::import(ctx, entry_module_id))?
-        .and_then(|promise| promise.finish::<Object<'_>>())
+        .and_then(|promise| finish_promise::<Object<'_>>(&promise))
         .catch(ctx)
         .map_err(caught_js_error)?;
     Ok(Retained::new(exports.as_value()))

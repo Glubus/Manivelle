@@ -335,7 +335,8 @@ mod tests {
             assert_eq!(promises.poll(&ctx).expect("poll again"), 0);
         });
 
-        assert!(runtime.execute_pending_job().expect("run reaction"));
+        assert!(runtime.is_job_pending());
+        context.with(|ctx| ctx.drain_jobs()).expect("run reaction");
         let seen: Vec<f64> = context.with(|ctx| ctx.eval("seen").expect("seen"));
         assert_eq!(seen, [7.0], "the reaction was queued");
     }

@@ -251,7 +251,8 @@ fn only_the_first_script_to_run_out_of_memory_in_an_operation_is_counted() {
         max_script_faults: 1,
         ..EngineOptions::default()
     });
-    // Fills the pool and swallows the error, so it is not itself a fault.
+    // Fills the pool. Its `catch` does not see the error: running out of memory cannot be
+    // caught, so the script that took the memory is the one at fault.
     engine
         .load_script(
             "hog",
@@ -273,13 +274,13 @@ fn only_the_first_script_to_run_out_of_memory_in_an_operation_is_counted() {
 
     assert!(
         matches!(&result, Err(EngineError::Fault { script_id, fault: ScriptFault::Memory, .. })
-            if script_id == "v1"),
+            if script_id == "hog"),
         "{result:?}"
     );
     assert_eq!(
         engine.quarantined_scripts().collect::<Vec<_>>(),
-        ["v1"],
-        "only the first script to run out of memory is at fault, not v2 or the hog"
+        ["hog"],
+        "only the first script to run out of memory is at fault, not v1 or v2"
     );
 }
 

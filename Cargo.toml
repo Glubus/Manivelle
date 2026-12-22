@@ -1,6 +1,6 @@
 [package]
 name = "manivelle"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 rust-version = "1.96"
 description = "Embedded TypeScript runtime for Rust with typed host contracts and generated SDKs"
@@ -34,7 +34,7 @@ disable-assertions = ["rquickjs/disable-assertions"]
 oxc = { version = "0.137.0", features = ["ast_visit", "codegen", "semantic", "transformer"] }
 oxc_resolver = "11.21.3"
 oxc_sourcemap = "8.1.2"
-rquickjs = { version = "0.14.0", features = ["rust-alloc", "loader"] }
+rquickjs = { version = "0.15.0", features = ["rust-alloc", "loader"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
 semver = "1.0.28"

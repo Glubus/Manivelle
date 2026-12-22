@@ -5,7 +5,7 @@
 use std::mem;
 use std::ptr::{self, NonNull};
 
-use rquickjs::{Ctx, qjs};
+use rquickjs::{Ctx, FromJs, Promise, qjs};
 
 use super::super::errors::pending_exception;
 use super::super::quota::ChargeGuard;
@@ -232,7 +232,7 @@ fn pool_nearly_full(ctx: &Ctx<'_>) -> bool {
 /// `Promise.resolve().then(() => { while (true) {} })` would then cost a full timeout on
 /// every emission and never be quarantined), and jobs of one script would run while the
 /// next script's slice is the one that is open. Returns the first error a job threw.
-fn drain_jobs(ctx: &Ctx<'_>) -> Result<(), EngineError> {
+pub(super) fn drain_jobs(ctx: &Ctx<'_>) -> Result<(), EngineError> {
     // SAFETY: `ctx` is a live context of its runtime.
     let runtime = unsafe { qjs::JS_GetRuntime(ctx.as_raw().as_ptr()) };
     // SAFETY: `runtime` is alive. Most slices queue no job, and asking is cheaper than
@@ -246,9 +246,7 @@ fn drain_jobs(ctx: &Ctx<'_>) -> Result<(), EngineError> {
 /// Runs Promise jobs one after another until `next` reports there is none, with `None`,
 /// or with `Some` of whether that job threw. Every job runs even after one throws, so
 /// none is left for the next operation; the first error is returned.
-pub(super) fn run_jobs(
-    mut next: impl FnMut() -> Option<Result<(), EngineError>>,
-) -> Result<(), EngineError> {
+fn run_jobs(mut next: impl FnMut() -> Option<Result<(), EngineError>>) -> Result<(), EngineError> {
     let mut first = None;
     while let Some(outcome) = next() {
         if let Err(error) = outcome {
@@ -256,6 +254,22 @@ pub(super) fn run_jobs(
         }
     }
     first.map_or(Ok(()), Err)
+}
+
+/// Runs jobs until `promise` settles; `Error::WouldBlock` when none is left and it has
+/// not. Unlike `Promise::finish`, goes on after a job that threw: that job may be another
+/// script's, and `promise` can still settle.
+pub(super) fn finish_promise<'js, T: FromJs<'js>>(promise: &Promise<'js>) -> rquickjs::Result<T> {
+    // SAFETY: the context of `promise` is alive, so its runtime is.
+    let runtime = unsafe { qjs::JS_GetRuntime(promise.ctx().as_raw().as_ptr()) };
+    loop {
+        if let Some(settled) = promise.result() {
+            return settled;
+        }
+        if run_next_job(runtime).is_none() {
+            return Err(rquickjs::Error::WouldBlock);
+        }
+    }
 }
 
 /// Runs one pending job of `runtime`: `None` when there is none, else whether it threw.

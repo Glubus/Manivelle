@@ -11,7 +11,7 @@
 
 use std::any::Any;
 use std::cell::RefCell;
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::NonNull;
 
@@ -59,11 +59,25 @@ pub(crate) fn guarded<R>(ctx: &Ctx<'_>, host: impl FnOnce() -> R) -> JsResult<R>
 /// What a script sees of a host panic, however it came: an `InternalError` it can catch,
 /// thrown in `ctx`, which is live. The error returned says that one is pending.
 fn panic_error(ctx: *mut qjs::JSContext) -> Error {
-    // SAFETY: `ctx` is live; the message is a constant.
-    unsafe {
-        qjs::JS_ThrowInternalError(ctx, c"%s".as_ptr(), c"a host function panicked".as_ptr());
-    }
+    // SAFETY: `ctx` is live.
+    unsafe { throw_internal(ctx, c"a host function panicked") };
     Error::Exception
+}
+
+/// Throws an `InternalError` a script can catch: QuickJS marks the ones thrown through its
+/// C API as uncatchable, which would let a failure of the host skip a script's `catch`.
+///
+/// # Safety
+///
+/// `ctx` is live.
+unsafe fn throw_internal(ctx: *mut qjs::JSContext, message: &CStr) -> qjs::JSValue {
+    // SAFETY: the caller guarantees `ctx` is live; the format string consumes one `%s`
+    // argument, the message, and the second call reads the exception the first one threw.
+    unsafe {
+        let thrown = qjs::JS_ThrowInternalError(ctx, c"%s".as_ptr(), message.as_ptr());
+        qjs::JS_ResetUncatchableError(ctx);
+        thrown
+    }
 }
 
 fn park(payload: Box<dyn Any + Send>) {
@@ -147,14 +161,8 @@ unsafe extern "C" fn call(
     // SAFETY: `opaque` is null or the live `HostFn` of the class object, kept alive by
     // the running call; a null pointer makes `as_ref` return `None`.
     let Some(host) = (unsafe { opaque.cast::<HostFn>().as_ref() }) else {
-        // SAFETY: `ctx` is the live context of the call; the message is a constant.
-        return unsafe {
-            qjs::JS_ThrowInternalError(
-                ctx,
-                c"%s".as_ptr(),
-                c"a host function has no state".as_ptr(),
-            )
-        };
+        // SAFETY: `ctx` is the live context of the call.
+        return unsafe { throw_internal(ctx, c"a host function has no state") };
     };
     // SAFETY: QuickJS passes the live context of the call, never null, and `argv` points to
     // `argc` values of it.
@@ -220,7 +228,7 @@ fn throw(ctx: *mut qjs::JSContext, error: &Error) -> qjs::JSValue {
             | Error::MissingArgs { .. } => {
                 qjs::JS_ThrowTypeError(ctx, c"%s".as_ptr(), message.as_ptr())
             }
-            _ => qjs::JS_ThrowInternalError(ctx, c"%s".as_ptr(), message.as_ptr()),
+            _ => throw_internal(ctx, &message),
         }
     }
 }

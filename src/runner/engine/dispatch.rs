@@ -1,18 +1,18 @@
 //! Calling exports and delivering events and requests, and the settling that ends
 //! every operation.
 
-use rquickjs::{CatchResultExt, Ctx, Value as JsValue};
+use rquickjs::{CatchResultExt, Context, Ctx, Value as JsValue};
 
 use crate::contract::{JsArgs, JsDecode, JsEncode, ScriptExport};
 use crate::error::EngineError;
 use crate::types::{Emission, ScriptId};
 
-use super::super::errors::{caught_js_error, decode_returned, pending_exception};
+use super::super::errors::{caught_js_error, decode_returned, js_error};
 use super::super::host_fn;
 use super::super::source_locations::in_typescript;
 use super::super::tasks::{RequestGuard, ScriptTask};
 use super::delivery::Audience;
-use super::faults::run_jobs;
+use super::faults::{drain_jobs, finish_promise};
 use super::invoke::invoke;
 use super::{Engine, EngineScript};
 
@@ -200,7 +200,7 @@ impl Engine {
         let Some(promise) = returned.as_promise() else {
             return Ok(returned);
         };
-        let settled = promise.finish::<JsValue<'_>>().catch(ctx);
+        let settled = finish_promise::<JsValue<'_>>(promise).catch(ctx);
         self.rejections.forget(ctx, &returned);
         settled.map_err(|error| match error {
             rquickjs::CaughtError::Error(rquickjs::Error::WouldBlock) => EngineError::Execution {
@@ -232,19 +232,7 @@ impl Engine {
     /// with its locations pointing at the TypeScript source. Runs even when the
     /// operation failed, so nothing leaks into the next one.
     pub(super) fn settle<T>(&self, result: Result<T, EngineError>) -> Result<T, EngineError> {
-        // Asking is cheaper than running a job that is not there, and most operations
-        // queue none.
-        let mut job_error = run_jobs(|| {
-            if !self.runtime.is_job_pending() {
-                return None;
-            }
-            match self.runtime.execute_pending_job() {
-                Ok(true) => Some(Ok(())),
-                Ok(false) => None,
-                Err(exception) => Some(Err(exception.0.with(|ctx| pending_exception(&ctx)))),
-            }
-        })
-        .err();
+        let mut job_error = self.drain_queue().err();
         self.harvest_tasks();
         let unhandled = self.rejections.take();
         if self.execution.budget_expired() {
@@ -259,6 +247,21 @@ impl Engine {
             Some(error) => Err(self.reported(error)),
             None => Ok(value),
         }
+    }
+
+    /// Runs every pending job of the runtime and returns the first error one threw.
+    fn drain_queue(&self) -> Result<(), EngineError> {
+        // Asking is cheaper than entering a context, and most operations queue no job.
+        if !self.runtime.is_job_pending() {
+            return Ok(());
+        }
+        // The queue belongs to the runtime: any context reaches it. A first load that
+        // failed leaves jobs and no script.
+        let context = match self.scripts.values().next() {
+            Some(script) => script.context.clone(),
+            None => Context::base(&self.runtime).map_err(js_error)?,
+        };
+        context.with(|ctx| drain_jobs(&ctx))
     }
 
     /// Polls the scripts' deferred tasks; one comparison when none is waiting.

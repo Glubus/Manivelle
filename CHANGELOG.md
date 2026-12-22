@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.1
+
+### Security
+
+- `rquickjs` 0.15 replaces 0.14, whose QuickJS copy had use-after-free bugs a script could
+  reach (RUSTSEC-2026-0709). Manivelle's own API does not change, but the `rquickjs` types
+  re-exported in `manivelle::js` are those of 0.15: `Runtime::execute_pending_job` is gone,
+  call `Ctx::drain_jobs`.
+
+### Changed
+
+- A script can no longer catch running out of memory: QuickJS now stops it there. The
+  script that filled the memory is the one counted at fault, even inside a `try`.
+
 ## 0.3.0
 
 ### Security
